@@ -29,8 +29,7 @@ impl Debug for BootEntry {
 }
 
 
-// Move back in time through the journal untill we find the last (technically first)
-// event generated for a boot_id.
+// Move towards the `head` of the journal until we find the first event generated for a boot_id.
 pub fn goto_first_boot_event(journal: &mut Journal, target_boot_id: &str) -> Result<(), Box<dyn Error>> {
     while let Ok(_) = journal.previous() {
         match journal.enumerate_data()? {
@@ -47,8 +46,8 @@ pub fn goto_first_boot_event(journal: &mut Journal, target_boot_id: &str) -> Res
     Ok(())
 }
 
-// Find all boot id(s) using `seek_tail` and `_SOURCE_MONITONIC_TIMESTAMP = 0` to find
-// all ids and their start time.
+// Find all boot id(s) starting from journal `tail`. Filter events that have a  `_SOURCE_MONOTONIC_TIMESTAMP = 0`
+// to find all boot id(s) and their start time (SOURCE_MONOTONIC_TIMESTAMP is the offset in seconds since boot)
 pub fn find_all_boot_id(journal: &mut Journal, tracker: &mut BTreeMap<String, BootEntry>, max_entries: usize) -> Result<(), Box<dyn Error>> {
     journal.match_add("_SOURCE_MONOTONIC_TIMESTAMP", "0")?;// get start events only
     journal.seek_tail()?;
@@ -79,7 +78,7 @@ pub fn find_all_boot_id(journal: &mut Journal, tracker: &mut BTreeMap<String, Bo
 
 // For every boot id, seek journal tail for everyone of them in order to find the end_time
 // of that session.
-pub fn amend_all_boot_id_end_time(journal: &mut Journal, tracker: &mut BTreeMap<String, BootEntry>) -> Result<(), Box<dyn Error>> {
+pub fn amend_all_boot_end_time(journal: &mut Journal, tracker: &mut BTreeMap<String, BootEntry>) -> Result<(), Box<dyn Error>> {
 
     for (boot_id, entry) in tracker.iter_mut() {
         journal.match_flush()?;
@@ -101,7 +100,7 @@ pub fn amend_all_boot_id_end_time(journal: &mut Journal, tracker: &mut BTreeMap<
 // to reset the cursor to the start of the journal.
 pub fn find_sessions(journal: &mut Journal, tracker: &mut BTreeMap<String, BootEntry>, max_entries: usize) -> Result<(), Box<dyn Error>> {
     find_all_boot_id(journal, tracker, max_entries)?;
-    amend_all_boot_id_end_time(journal, tracker)?;
+    amend_all_boot_end_time(journal, tracker)?;
 
     journal.match_flush()?;
     journal.seek_tail()?;
