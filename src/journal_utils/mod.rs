@@ -3,8 +3,29 @@ use std::error::Error;
 use std::fmt::{Debug, Write};
 use chrono::{DateTime, Local, Utc};
 use std::string::String;
+use colored::Colorize;
+use log::{debug, error, info, warn};
 use serde::{Deserialize, Serialize};
 use systemd::Journal;
+use thiserror::Error;
+
+#[derive(Error, Debug)]
+pub enum Errors {
+    #[error("reached the end of the systemd journal")]
+    JournalEOF,
+
+    #[error("journal event did not have any BootID - unexpected")]
+    NoBootID,
+
+    #[error("unexpected io error")]
+    IoError(#[from] std::io::Error),
+
+    #[error("unexpected utf8 parsing error")]
+    Utf8Error(#[from] std::str::Utf8Error),
+
+    #[error("format error")]
+    FormatError(#[from] std::fmt::Error),
+}
 
 #[derive(
     Serialize, Deserialize,
@@ -30,34 +51,51 @@ impl Debug for BootEntry {
 
 
 // Move towards the `head` of the journal until we find the first event generated for a boot_id.
-pub fn goto_first_boot_event(journal: &mut Journal, target_boot_id: &str) -> Result<(), Box<dyn Error>> {
-    while let Ok(_) = journal.previous() {
-        match journal.enumerate_data()? {
+fn goto_first_boot_event(journal: &mut Journal, target_boot_id: &str) -> Result<(), Errors> {
+    debug!("Searching first boot event for {}", target_boot_id);
+
+    while let Ok(id) = journal.previous() {
+        match journal.get_data("_BOOT_ID")? {
             Some(e) => {
                 if !std::str::from_utf8(e.data())?.contains(target_boot_id) {
+                    debug!("{} did not conain {}", std::str::from_utf8(e.data())?, target_boot_id);
                     journal.next()?;
                     return Ok(());
                 }
             }
-            None => break,
+            None => return Err(Errors::NoBootID.into()),
         }
+
+        // safe guard to not have infinite loops
+        if id == 0 {
+            return Err(Errors::JournalEOF.into());
+        }
+
     }
 
+    journal.next()?;
     Ok(())
 }
 
 // Find all boot id(s) starting from journal `tail`. Filter events that have a  `_SOURCE_MONOTONIC_TIMESTAMP = 0`
 // to find all boot id(s) and their start time (SOURCE_MONOTONIC_TIMESTAMP is the offset in seconds since boot)
-pub fn find_all_boot_id(journal: &mut Journal, tracker: &mut BTreeMap<String, BootEntry>, max_entries: usize) -> Result<(), Box<dyn Error>> {
+fn find_all_boot_id(journal: &mut Journal, tracker: &mut BTreeMap<String, BootEntry>, max_entries: usize) -> Result<(), Errors> {
     journal.match_add("_SOURCE_MONOTONIC_TIMESTAMP", "0")?;// get start events only
     journal.seek_tail()?;
 
     while let Some(journal_entry) = journal.previous_entry()? {
         if let Some(boot_id) = journal_entry.get("_BOOT_ID") {
-            goto_first_boot_event(journal, boot_id.as_str())?;
-            let start_time = DateTime::<Utc>::from(journal.timestamp()?);
+            debug!("Current entry: {:?}", journal_entry);
 
+            match goto_first_boot_event(journal, boot_id.as_str()) {
+                Err(Errors::JournalEOF) => break,
+                Ok(_) => { /* do nothing */ }
+                Err(e) => return Err(e)
+            };
+
+            let start_time = DateTime::<Utc>::from(journal.timestamp()?);
             if !tracker.contains_key(boot_id.as_str()) {
+                debug!("inserting {} {}", boot_id, start_time.to_string());
                 tracker.insert(boot_id.to_owned(), BootEntry{
                     boot_id: boot_id.clone(),
                     end_time: start_time.clone(),
@@ -78,7 +116,7 @@ pub fn find_all_boot_id(journal: &mut Journal, tracker: &mut BTreeMap<String, Bo
 
 // For every boot id, seek journal tail for everyone of them in order to find the end_time
 // of that session.
-pub fn amend_all_boot_end_time(journal: &mut Journal, tracker: &mut BTreeMap<String, BootEntry>) -> Result<(), Box<dyn Error>> {
+fn amend_all_boot_end_time(journal: &mut Journal, tracker: &mut BTreeMap<String, BootEntry>) -> Result<(), Errors> {
 
     for (boot_id, entry) in tracker.iter_mut() {
         journal.match_flush()?;
@@ -89,6 +127,7 @@ pub fn amend_all_boot_end_time(journal: &mut Journal, tracker: &mut BTreeMap<Str
         journal.previous()?;
 
         let end_time = DateTime::<Utc>::from(journal.timestamp()?);
+        debug!("Adding {} to {} (end_time)", end_time.to_string(), boot_id);
         entry.end_time = end_time;
     }
 
@@ -98,7 +137,7 @@ pub fn amend_all_boot_end_time(journal: &mut Journal, tracker: &mut BTreeMap<Str
 // Get all boot entries and their start/end time (use seek_head/seek_tail to increase efficiency)
 // This function uses filters and seeks alot. All matches are flushed at the end and we also seek tail
 // to reset the cursor to the start of the journal.
-pub fn find_sessions(journal: &mut Journal, tracker: &mut BTreeMap<String, BootEntry>, max_entries: usize) -> Result<(), Box<dyn Error>> {
+pub fn find_sessions(journal: &mut Journal, tracker: &mut BTreeMap<String, BootEntry>, max_entries: usize) -> Result<(), Errors> {
     find_all_boot_id(journal, tracker, max_entries)?;
     amend_all_boot_end_time(journal, tracker)?;
 
@@ -110,7 +149,7 @@ pub fn find_sessions(journal: &mut Journal, tracker: &mut BTreeMap<String, BootE
 // This function prints (hopefully in order!!) boot_records in a nice little table
 // directly to stdout. Writting errors can occur, but should not happen frequently
 // (hopefully).
-pub fn print_journal_entries(boot_records: Vec<(&String, &BootEntry)>) -> Result<(), Box<dyn std::error::Error>> {
+pub fn print_journal_entries(boot_records: Vec<(&String, &BootEntry)>) -> Result<(), Errors> {
     let mut builder = String::new();
     let header = format!(" |{:^34}|{:^37}|{:^12}|\n", "Boot ID", "Started On", "Lasted for");
     let length = header.len();
@@ -143,6 +182,6 @@ pub fn print_journal_entries(boot_records: Vec<(&String, &BootEntry)>) -> Result
     )?;
 
     // print to stdout
-    println!("{}", builder);
+    println!("{}", builder.bold());
     Ok(())
 }
