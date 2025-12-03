@@ -12,7 +12,7 @@ pub fn possible_log_levels() -> PossibleValuesParser {
     )
 }
 
-pub fn setup_logging(log_level: String) -> Result<(), Box<dyn Error>> {
+pub fn setup_logging(log_level: &String) -> Result<(), Box<dyn Error>> {
     let colors = ColoredLevelConfig::new()
         .info(Color::BrightGreen)
         .error(Color::Red)

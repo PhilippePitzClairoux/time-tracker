@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 use systemd::journal::{OpenOptions};
 use clap::{Parser};
-use journal_utils::{find_sessions, print_journal_entries, BootEntry};
+use journal_utils::{find_sessions, print_boot_entries, BootEntry};
 use log::{info, trace};
+use crate::journal_utils::{BootSessionFilter, collect_up_to_n_sessions, collect_past_n_days};
 use crate::logging_utils::{possible_log_levels, setup_logging};
 
 
@@ -15,7 +16,7 @@ use crate::logging_utils::{possible_log_levels, setup_logging};
 struct Arguments {
 
     /// Maximum number of boots to list (can take a long time if yous tore alot of logs locally)
-    #[arg(short, long, default_value_t = usize::MAX)]
+    #[arg(short, long, default_value_t = usize::MAX, exclusive = true)]
     max_boots: usize,
 
     /// Calculate specified boot id duration
@@ -29,22 +30,38 @@ struct Arguments {
     /// Set log level
     #[arg(short, default_value_t = String::from("INFO"), value_parser = possible_log_levels())]
     log_level: String,
+
+    /// Get all sessions up to `days` in the past
+    #[arg(short, long, exclusive = true, default_value = Option::None)]
+    days: Option<i64>
 }
 
-fn announce(target_record :usize) {
-    let message: String = match target_record {
-        usize::MAX => "all boot records".to_owned(),
-        1 => "current boot record".to_owned(),
-        other => format!("{} boot records", other)
-    };
+fn get_filter(args: &Arguments) -> BootSessionFilter {
 
-    info!("Searching systemd journal for : {}...\n", message)
+    if args.days.is_some() {
+        let days = args.days.unwrap();
+        announce(format!("past {} days", days).as_str());
+        return collect_past_n_days(args.days.unwrap());
+    }
+
+    if args.current_session {
+        announce("current session");
+        return collect_up_to_n_sessions(1);
+    }
+
+    announce(format!("up to {} events", args.max_boots).as_str());
+    return collect_up_to_n_sessions(args.max_boots);
+}
+
+fn announce(message: &str) {
+    info!("Searching systemd journal for: {}", message);
 }
 
 fn main() {
     // parse args!
-    let mut args = Arguments::parse();
-    setup_logging(args.log_level).expect("Failed to initialize logging.");
+    let args = Arguments::parse();
+    setup_logging(&args.log_level)
+        .expect("Failed to initialize logging.");
 
     // get all boot events
     let mut boot_tracker: BTreeMap<String, BootEntry> = BTreeMap::new();
@@ -54,23 +71,15 @@ fn main() {
         .all_namespaces(true)
         .open().expect("could not open journal");
 
-    if let Some(boot_id) = args.boot_id {
+    if let Some(boot_id) = &args.boot_id {
         trace!("args.boot_id is not None; setting up filter to track {}", &boot_id);
-        journal.match_add("_BOOT_ID", boot_id)
+        journal.match_add("_BOOT_ID", boot_id.to_string())
             .expect("could not add journal filter for specified boot id");
     }
 
-    if args.current_session {
-        trace!("Current session is true; setting max_boots to 1");
-        args.max_boots = 1;
-    }
-
-    // announce what we're doing
-    announce(args.max_boots);
-
     // get boot entries (and time execution)!
     let start = Instant::now();
-    find_sessions(&mut journal, &mut boot_tracker, args.max_boots).expect("could not build boot records");
+    find_sessions(&mut journal, &mut boot_tracker, get_filter(&args)).expect("could not build boot records");
 
     trace!("Sorting boot_tracker by start_time...");
     let mut sorted_boot_tracker = boot_tracker.iter().collect::<Vec<_>>();
@@ -78,7 +87,7 @@ fn main() {
         entry.start_time
     });
 
-   print_journal_entries(sorted_boot_tracker)
+   print_boot_entries(sorted_boot_tracker)
        .expect("could not print boot records");
 
     info!("A total of {} record(s) was displayed (took {}ms)",

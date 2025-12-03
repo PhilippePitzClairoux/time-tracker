@@ -5,10 +5,9 @@ edition = "2024"
 
 [dependencies]
 systemd = {version = "0.10.1", features=["journal"]}
-chrono = { version = "0.4.42", features = ["serde"]}
+chrono = { version = "0.4.42", features=["default"]}
 clap = {version = "4.5.53", features = ["default", "derive", "color"]}
 colored = "3.0.0"
 fern = {version = "0.7.1", features = ["colored"]}
-serde = { version = "1.0.228", features = ["derive"] }
 log = "0.4.28"
 thiserror = "2.0.17"
